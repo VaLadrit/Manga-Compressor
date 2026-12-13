@@ -39,6 +39,7 @@ $script:Text = if ($script:IsRussian) {
         Created = 'Готово: {0}'
         AllDone = 'Все архивы успешно созданы!'
         OutputFolder = 'Папка: {0}'
+        CleanupError = 'Не удалось удалить {0}: {1}'
         Error = 'Ошибка: {0}'
         ClosePrompt = 'Нажмите Enter, чтобы закрыть окно...'
     }
@@ -71,6 +72,7 @@ $script:Text = if ($script:IsRussian) {
         Created = 'Created: {0}'
         AllDone = 'All archives were created successfully!'
         OutputFolder = 'Folder: {0}'
+        CleanupError = 'Could not remove {0}: {1}'
         Error = 'Error: {0}'
         ClosePrompt = 'Press Enter to close this window...'
     }
@@ -448,19 +450,40 @@ try {
     Write-Host ''
     Write-Host ($script:Text.ResultSaved -f $outputFolder) -ForegroundColor Gray
 
-    foreach ($job in $jobs) {
-        Write-Host ''
-        Write-Host ($script:Text.Creating -f [System.IO.Path]::GetFileName($job.OutputPath)) -ForegroundColor Cyan
-        try {
-            New-CbzArchive -Chapters $job.Chapters -OutputPath $job.OutputPath -Label $job.Label
-            Write-Host ($script:Text.Created -f $job.OutputPath) -ForegroundColor Green
+    # Build every archive in the destination filesystem before publishing any of them.
+    $stagingFolder = Join-Path $outputFolder ('.cbz-work-' + [guid]::NewGuid().ToString('N'))
+    $stagedJobs = New-Object System.Collections.Generic.List[object]
+    $publishedPaths = New-Object System.Collections.Generic.List[string]
+    New-Item -ItemType Directory -Path $stagingFolder | Out-Null
+    try {
+        foreach ($job in $jobs) {
+            Write-Host ''
+            Write-Host ($script:Text.Creating -f [System.IO.Path]::GetFileName($job.OutputPath)) -ForegroundColor Cyan
+            $stagedPath = Join-Path $stagingFolder ('{0}.tmp' -f ($stagedJobs.Count + 1))
+            New-CbzArchive -Chapters $job.Chapters -OutputPath $stagedPath -Label $job.Label
+            $stagedJobs.Add([pscustomobject]@{ StagedPath = $stagedPath; OutputPath = $job.OutputPath })
         }
-        catch {
-            if (Test-Path -LiteralPath $job.OutputPath) {
-                Remove-Item -LiteralPath $job.OutputPath -Force -ErrorAction SilentlyContinue
-            }
-            throw
+
+        foreach ($stagedJob in $stagedJobs) {
+            # File.Move without an overwrite flag leaves any competing destination intact.
+            [System.IO.File]::Move($stagedJob.StagedPath, $stagedJob.OutputPath)
+            $publishedPaths.Add($stagedJob.OutputPath)
         }
+    }
+    catch {
+        foreach ($publishedPath in $publishedPaths) {
+            try { [System.IO.File]::Delete($publishedPath) }
+            catch { Write-Warning ($script:Text.CleanupError -f $publishedPath, $_.Exception.Message) }
+        }
+        throw
+    }
+    finally {
+        try { Remove-Item -LiteralPath $stagingFolder -Recurse -Force -ErrorAction Stop }
+        catch { Write-Warning ($script:Text.CleanupError -f $stagingFolder, $_.Exception.Message) }
+    }
+
+    foreach ($publishedPath in $publishedPaths) {
+        Write-Host ($script:Text.Created -f $publishedPath) -ForegroundColor Green
     }
 
     Write-Host ''
