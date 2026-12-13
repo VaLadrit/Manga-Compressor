@@ -14,7 +14,7 @@ $script:Text = if ($script:IsRussian) {
     @{
         Header = ' Manga Compressor | Создание CBZ-архивов для читалки'
         FolderDialog = 'Выберите папку одной манги (папку с главами или архивами CBZ/ZIP).'
-        ArchiveReadError = '[!] Не удалось прочитать архив {0}: {1}'
+        ArchiveReadError = 'Не удалось прочитать архив «{0}»: {1}. Экспорт отменён, чтобы не пропустить главы.'
         EmptyGroup = 'В выбранной группе нет изображений.'
         MissingPage = 'Не найдена страница {0} внутри {1}'
         ProgressActivity = 'Создание CBZ: {0}'
@@ -46,7 +46,7 @@ $script:Text = if ($script:IsRussian) {
     @{
         Header = ' Manga Compressor | Create CBZ archives for e-readers'
         FolderDialog = 'Select the folder containing one manga title (chapter folders or CBZ/ZIP archives).'
-        ArchiveReadError = '[!] Could not read archive {0}: {1}'
+        ArchiveReadError = 'Could not read archive "{0}": {1}. Export cancelled to avoid missing chapters.'
         EmptyGroup = 'The selected group contains no images.'
         MissingPage = 'Page {0} was not found inside {1}'
         ProgressActivity = 'Creating CBZ: {0}'
@@ -195,7 +195,7 @@ function Find-Chapters {
             }
         }
         catch {
-            Write-Host ($script:Text.ArchiveReadError -f $file.Name, $_.Exception.Message) -ForegroundColor Yellow
+            throw ($script:Text.ArchiveReadError -f $file.FullName, $_.Exception.Message)
         }
         finally {
             if ($null -ne $inputZip) { $inputZip.Dispose() }
@@ -361,6 +361,7 @@ function New-CbzArchive {
     }
 }
 
+$exitCode = 0
 try {
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -467,6 +468,7 @@ try {
     Write-Host ($script:Text.OutputFolder -f $outputFolder) -ForegroundColor Gray
 }
 catch {
+    $exitCode = 1
     Write-Host ''
     Write-Host ($script:Text.Error -f $_.Exception.Message) -ForegroundColor Red
 }
@@ -474,3 +476,4 @@ catch {
 Write-Host ''
 Write-Host $script:Text.ClosePrompt
 [void](Read-Host)
+exit $exitCode
