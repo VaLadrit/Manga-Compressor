@@ -62,7 +62,7 @@ def expect_album(path, payload):
 
 def run(root, test_copy, mode):
     env = dict(os.environ, MANGA_TEST_ROOT=str(root), TERM='dumb', NO_COLOR='1')
-    result = subprocess.run([pwsh, '-NoProfile', '-File', test_copy], input=f'{mode}\nManga\n\n',
+    result = subprocess.run([pwsh, '-NoProfile', '-File', test_copy], input='3\n\n' if mode == 3 else f'{mode}\nManga\n\n',
                             capture_output=True, encoding='utf-8', errors='replace', timeout=30, env=env)
     return result.returncode, result.stdout + result.stderr
 
@@ -129,3 +129,67 @@ with tempfile.TemporaryDirectory() as temp:
     assert (directory / 'Manga-tom-2.cbz').read_bytes() == race_bytes
     assert all((directory / k).read_bytes() == v for k,v in existing.items()) and source_contents(raced) == inputs
     print('PASS: late destination collision rolls back earlier move, preserves competing file and existing exports/inputs')
+
+
+    labeled = tmp / 'Папка с мангой'
+    labeled.mkdir()
+    with zipfile.ZipFile(labeled / 'Глава 5 Том 2.cbz', 'w') as archive:
+        archive.writestr('1.png', pages[0])
+    suffix_folder = labeled / '3 том' / 'Дополнительная глава'
+    suffix_folder.mkdir(parents=True)
+    (suffix_folder / '1.png').write_bytes(pages[1])
+    same_folder = labeled / 'Vol. 02'
+    same_folder.mkdir()
+    with zipfile.ZipFile(same_folder / 'v002 chapter 6.cbz', 'w') as archive:
+        archive.writestr('1.png', pages[2])
+    code, output = run(labeled, candidate, 3)
+    assert code == 0, output
+    assert 'Глава 5 Том 2' in output and 'v002 chapter 6' in output and 'Дополнительная глава' in output, output
+    assert any(summary in output for summary in ('Volume 2: 2 chapter(s), 2 page(s)', 'Том 2: глав — 2, страниц — 2')), output
+    assert not (labeled / 'CBZ_Export').exists(), output
+    code, output = run(labeled, candidate, 2)
+    assert code == 0, output
+    assert names(labeled / 'CBZ_Export') == {'Manga-tom-2.cbz', 'Manga-tom-3.cbz'}
+    # Cross-alphabet folder ordering can vary with the system culture.
+    with zipfile.ZipFile(labeled / 'CBZ_Export' / 'Manga-tom-2.cbz') as archive:
+        assert archive.namelist() == ['0000001.png', '0000002.png']
+        assert {archive.read(name) for name in archive.namelist()} == {pages[0], pages[2]}
+        assert archive.testzip() is None
+    expect_album(labeled / 'CBZ_Export' / 'Manga-tom-3.cbz', [pages[1]])
+    print('PASS: read-only preview; Cyrillic markers, repeated labels and two distinct volumes')
+
+    fallback = tmp / 'Volume 7'
+    fallback.mkdir()
+    (fallback / '1.png').write_bytes(pages[1])
+    code, output = run(fallback, candidate, 2)
+    assert code == 0, output
+    expect_album(fallback / 'CBZ_Export' / 'Manga-tom-7.cbz', [pages[1]])
+    print('PASS: selected folder label works as a fallback')
+
+    mixed = tmp / 'mixed'
+    mixed.mkdir()
+    (mixed / '001.png').write_bytes(pages[0])
+    vol = mixed / 'Vol. 2'
+    vol.mkdir()
+    for name in ('Vol. 3 chapter 6.cbz', 'Vol. 2 and Vol. 4.cbz', 'Volume 0 chapter 1.cbz'):
+        with zipfile.ZipFile(vol / name, 'w') as archive:
+            archive.writestr('1.png', pages[1])
+    for mode in (2, 3):
+        code, output = run(mixed, candidate, mode)
+        assert code == 1 and not (mixed / 'CBZ_Export').exists(), output
+        assert 'Vol. 3 chapter 6' in output and 'Vol. 2 and Vol. 4' in output and 'Volume 0 chapter 1' in output, output
+        assert '2, 3' in output and '2, 4' in output, output
+        assert 'Missing volume number:' in output or 'Нет номера тома:' in output, output
+    code, output = run(mixed, candidate, 1)
+    assert code == 0, output
+    assert names(mixed / 'CBZ_Export') == {'Manga.cbz'}
+    with zipfile.ZipFile(mixed / 'CBZ_Export' / 'Manga.cbz') as archive:
+        assert len(archive.namelist()) == 4 and archive.testzip() is None
+    print('PASS: missing, invalid and conflicting labels block split/preview but not merge')
+
+    corrupt = tmp / 'corrupt'
+    corrupt.mkdir()
+    (corrupt / 'Vol. 1 corrupt.cbz').write_bytes(b'Not a ZIP file.')
+    code, output = run(corrupt, candidate, 3)
+    assert code == 1 and 'Vol. 1 corrupt.cbz' in output and not (corrupt / 'CBZ_Export').exists(), output
+    print('PASS: unreadable archive is reported without writing an export')

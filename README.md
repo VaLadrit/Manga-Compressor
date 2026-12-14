@@ -8,6 +8,7 @@ Choose between combining all chapters into one large CBZ archive or automaticall
 
 - **Merge all chapters** into one CBZ archive.
 - **Split by volumes** into separate CBZ archives.
+- **Preview volume assignments** without creating or changing files.
 - Supports CBZ and ZIP chapter archives.
 - Supports folders containing manga page images.
 - Natural sorting of chapters and pages.
@@ -28,7 +29,8 @@ Choose between combining all chapters into one large CBZ archive or automaticall
 3. Select the folder containing your manga chapters.
 4. Choose an export mode:
    - `1` - Merge everything into one CBZ archive.
-   - `2` - Split chapters into separate CBZ archives by volume.
+   - `2` - Check volume assignments, then split chapters into separate CBZ archives.
+   - `3` - List chapters, chapter counts, and page counts by volume without writing files.
 5. Enter the manga title.
 6. Wait for the process to finish.
 
@@ -46,7 +48,9 @@ Supported naming formats:
 - `Vol. 4`
 - `v05`
 
-Chapters without a detected volume number are placed into volume 1.
+An archive's filename and its parent folders inside the selected folder must agree when they contain volume labels. Repeated labels for the same volume are fine. If there are no labels inside the selected folder for a chapter, the selected folder's name is checked as a fallback.
+
+Modes `2` and `3` report missing, invalid, or conflicting labels with the affected chapter paths. They do not guess a volume or write output in those cases. Rename the affected archives or folders and run the preview again, or use mode `1` for an export that ignores volume labels.
 
 **Note:** Volume detection relies on filenames and folder names. The script does not determine volume boundaries from chapter numbers or manga content.
 

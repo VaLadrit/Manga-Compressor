@@ -1,4 +1,4 @@
-# Manga Chapter Compressor - localized PowerShell utility.
+﻿# Manga Chapter Compressor - localized PowerShell utility.
 # Combines chapter archives or image folders into one CBZ or separate volume files.
 # Requirements: Windows 10/11, Windows PowerShell 5.1 or PowerShell 7+.
 
@@ -23,16 +23,21 @@ $script:Text = if ($script:IsRussian) {
         WhatToDo = 'Что сделать с главами?'
         MergeChoice = 'Собрать всё в один CBZ'
         SplitChoice = 'Разделить по томам (по обозначениям в именах архивов/папок)'
-        ModePrompt = 'Ваш выбор [1/2]'
-        ModeInvalid = 'Введите 1 или 2.'
+        PreviewChoice = 'Проверить распределение по томам без экспорта'
+        ModePrompt = 'Ваш выбор [1/2/3]'
+        ModeInvalid = 'Введите 1, 2 или 3.'
         MangaPrompt = 'Название манги'
         MangaNameEmpty = 'Название манги не может быть пустым.'
         Scanning = 'Ищу главы и архивы...'
         NoImages = 'Изображения не найдены. Выберите папку одной манги, внутри которой находятся папки глав или архивы CBZ/ZIP.'
         FoundChapters = 'Найдено глав: {0}'
         FoundPages = 'Найдено страниц: {0}'
-        VolumeWarning = 'Внимание: у {0} глав не найден номер тома. Они попадут в tom-1.'
-        NoVolumeLabels = 'Обозначения томов не найдены. Все главы будут собраны в tom-1.'
+        VolumeSummary = 'Том {0}: глав — {1}, страниц — {2}'
+        VolumeMissing = 'Нет номера тома: {0}'
+        VolumeConflict = 'Противоречивые номера томов ({0}): {1}'
+        VolumeInvalid = 'Недопустимый номер тома ({0}): {1}'
+        VolumeUnresolved = 'Не удалось однозначно определить том для {0} глав. Уточните имена архивов или папок либо выберите режим 1. Файлы не записаны.'
+        VolumePreviewDone = 'Распределение проверено. Файлы не записаны.'
         VolumeLabel = 'Том {0}'
         ResultSaved = 'Результат будет сохранён в: {0}'
         Creating = 'Создаю {0}...'
@@ -56,16 +61,21 @@ $script:Text = if ($script:IsRussian) {
         WhatToDo = 'What would you like to do with the chapters?'
         MergeChoice = 'Merge everything into one CBZ'
         SplitChoice = 'Split into volumes (using labels in archive/folder names)'
-        ModePrompt = 'Choose [1/2]'
-        ModeInvalid = 'Enter 1 or 2.'
+        PreviewChoice = 'Preview volume assignments without exporting'
+        ModePrompt = 'Choose [1/2/3]'
+        ModeInvalid = 'Enter 1, 2 or 3.'
         MangaPrompt = 'Manga title'
         MangaNameEmpty = 'Manga title cannot be empty.'
         Scanning = 'Scanning for chapters and archives...'
         NoImages = 'No images found. Select one manga folder containing chapter folders or CBZ/ZIP archives.'
         FoundChapters = 'Detected chapters: {0}'
         FoundPages = 'Detected pages: {0}'
-        VolumeWarning = 'Warning: {0} chapters have no volume number. They will be added to tom-1.'
-        NoVolumeLabels = 'No volume labels found. All chapters will be placed in tom-1.'
+        VolumeSummary = 'Volume {0}: {1} chapter(s), {2} page(s)'
+        VolumeMissing = 'Missing volume number: {0}'
+        VolumeConflict = 'Conflicting volume numbers ({0}): {1}'
+        VolumeInvalid = 'Invalid volume number ({0}): {1}'
+        VolumeUnresolved = 'Could not assign {0} chapter(s) unambiguously. Correct the archive or folder names, or use mode 1. No files were written.'
+        VolumePreviewDone = 'Volume assignments checked. No files were written.'
         VolumeLabel = 'Volume {0}'
         ResultSaved = 'Output will be saved to: {0}'
         Creating = 'Creating {0}...'
@@ -93,24 +103,87 @@ function Get-NaturalKey {
     })
 }
 
-function Get-VolumeNumber {
-    param([string]$Value)
+function Get-VolumeLabels {
+    param([string[]]$Names)
 
-    if ([string]::IsNullOrWhiteSpace($Value)) { return $null }
-
-    $patterns = @(
-        '(?i)(?<![A-Za-zА-Яа-я])(?:том|tom|volume|vol|v)[\s._-]*0*(\d+)(?!\d)',
-        '(?i)(?<!\d)0*(\d+)[\s._-]*(?:том|tom|volume|vol)(?![A-Za-zА-Яа-я])'
-    )
-
-    foreach ($pattern in $patterns) {
-        $match = [regex]::Match($Value, $pattern)
-        if ($match.Success) {
-            try { return [int]$match.Groups[1].Value } catch { return $null }
+    $numbers = New-Object System.Collections.Generic.List[int]
+    $invalid = New-Object System.Collections.Generic.List[string]
+    $prefix = '(?i)(?<![\p{L}\p{N}])(?:том|tom|volume|vol|v)[\s._-]*(?<number>[0-9]+)'
+    $suffix = '(?i)(?<![\p{L}\p{N}])(?<number>[0-9]+)[\s._-]*(?:том|tom|volume|vol)(?![\p{L}\p{N}])'
+    foreach ($name in $Names) {
+        if ([string]::IsNullOrWhiteSpace($name)) { continue }
+        # A marker already used by a prefix cannot also consume a preceding chapter number.
+        $labelMatches = @([regex]::Matches($name, $prefix)) +
+                   @([regex]::Matches([regex]::Replace($name, $prefix, '#'), $suffix))
+        foreach ($label in $labelMatches) {
+            $digits = $label.Groups['number'].Value
+            $number = 0
+            if ([int]::TryParse($digits.TrimStart('0'), [ref]$number) -and $number -gt 0) {
+                if (-not $numbers.Contains($number)) { $numbers.Add($number) }
+            } elseif (-not $invalid.Contains($digits)) {
+                $invalid.Add($digits)
+            }
         }
     }
 
-    return $null
+    return [pscustomobject]@{
+        Numbers = $numbers.ToArray()
+        Invalid = $invalid.ToArray()
+    }
+}
+
+function Resolve-ChapterVolume {
+    param([string]$Root, [string]$RelativeDir, [string]$ArchiveName)
+
+    $names = @($ArchiveName)
+    if (-not [string]::IsNullOrWhiteSpace($RelativeDir)) { $names += $RelativeDir -split '[\\/]' }
+    $labels = Get-VolumeLabels -Names $names
+    if ($labels.Numbers.Count -eq 0 -and $labels.Invalid.Count -eq 0) {
+        $labels = Get-VolumeLabels -Names @((Split-Path -Leaf $Root))
+    }
+
+    $volume = $null
+    if ($labels.Numbers.Count -eq 1 -and $labels.Invalid.Count -eq 0) { $volume = $labels.Numbers[0] }
+    return [pscustomobject]@{ Number = $volume; Labels = $labels }
+}
+
+function Show-VolumePlan {
+    param([object[]]$Chapters, [switch]$ListChapters)
+
+    $groups = @{}
+    $unresolved = 0
+    Write-Host ''
+    foreach ($chapter in $Chapters) {
+        if ($null -ne $chapter.Volume) {
+            $number = $chapter.Volume
+            if (-not $groups.ContainsKey($number)) {
+                $groups[$number] = New-Object System.Collections.Generic.List[object]
+            }
+            $groups[$number].Add($chapter)
+            continue
+        }
+
+        $unresolved++
+        $labels = $chapter.VolumeLabels
+        if ($labels.Invalid.Count -gt 0) {
+            Write-Host ($script:Text.VolumeInvalid -f ($labels.Invalid -join ', '), $chapter.RelativeName) -ForegroundColor Yellow
+        } elseif ($labels.Numbers.Count -gt 1) {
+            Write-Host ($script:Text.VolumeConflict -f (($labels.Numbers | Sort-Object) -join ', '), $chapter.RelativeName) -ForegroundColor Yellow
+        } else {
+            Write-Host ($script:Text.VolumeMissing -f $chapter.RelativeName) -ForegroundColor Yellow
+        }
+    }
+
+    foreach ($number in @($groups.Keys | Sort-Object { [int]$_ })) {
+        $pages = 0
+        foreach ($chapter in $groups[$number]) { $pages += $chapter.Pages.Count }
+        Write-Host ($script:Text.VolumeSummary -f $number, $groups[$number].Count, $pages) -ForegroundColor Cyan
+        if ($ListChapters) {
+            foreach ($chapter in $groups[$number]) { Write-Host ('  ' + $chapter.RelativeName) }
+        }
+    }
+    if ($unresolved -gt 0) { throw ($script:Text.VolumeUnresolved -f $unresolved) }
+    return $groups
 }
 
 function ConvertTo-SafeFileName {
@@ -212,21 +285,13 @@ function Find-Chapters {
             ($relativeDir -replace '\\', '/') + '/' + $file.BaseName
         }
 
-        # Номер тома ищем сначала в имени самого архива, затем в родительских папках.
-        $volume = Get-VolumeNumber $file.BaseName
-        if ($null -eq $volume -and -not [string]::IsNullOrWhiteSpace($relativeDir)) {
-            $parts = $relativeDir -split '[\\/]'
-            for ($i = $parts.Count - 1; $i -ge 0; $i--) {
-                $volume = Get-VolumeNumber $parts[$i]
-                if ($null -ne $volume) { break }
-            }
-        }
-        if ($null -eq $volume) { $volume = Get-VolumeNumber (Split-Path -Leaf $Root) }
+        $assignment = Resolve-ChapterVolume -Root $Root -RelativeDir $relativeDir -ArchiveName $file.BaseName
 
         $chapters.Add([pscustomobject]@{
             RelativeName = $relativeName
             Pages = @($pageRefs.ToArray())
-            Volume = $volume
+            Volume = $assignment.Number
+            VolumeLabels = $assignment.Labels
         })
     }
 
@@ -257,20 +322,13 @@ function Find-Chapters {
             $relativeName = $relativeDir -replace '\\', '/'
         }
 
-        $volume = $null
-        if (-not [string]::IsNullOrWhiteSpace($relativeDir)) {
-            $parts = $relativeDir -split '[\\/]'
-            for ($i = $parts.Count - 1; $i -ge 0; $i--) {
-                $volume = Get-VolumeNumber $parts[$i]
-                if ($null -ne $volume) { break }
-            }
-        }
-        if ($null -eq $volume) { $volume = Get-VolumeNumber (Split-Path -Leaf $Root) }
+        $assignment = Resolve-ChapterVolume -Root $Root -RelativeDir $relativeDir
 
         $chapters.Add([pscustomobject]@{
             RelativeName = $relativeName
             Pages = @($pageRefs.ToArray())
-            Volume = $volume
+            Volume = $assignment.Number
+            VolumeLabels = $assignment.Labels
         })
     }
 
@@ -385,17 +443,20 @@ try {
     Write-Host $script:Text.WhatToDo -ForegroundColor Cyan
     Write-Host ("  1 - {0}" -f $script:Text.MergeChoice)
     Write-Host ("  2 - {0}" -f $script:Text.SplitChoice)
+    Write-Host ("  3 - {0}" -f $script:Text.PreviewChoice)
 
     do {
         $mode = Read-Host $script:Text.ModePrompt
-        if ($mode -notin @('1', '2')) { Write-Host $script:Text.ModeInvalid -ForegroundColor Yellow }
-    } while ($mode -notin @('1', '2'))
+        if ($mode -notin @('1', '2', '3')) { Write-Host $script:Text.ModeInvalid -ForegroundColor Yellow }
+    } while ($mode -notin @('1', '2', '3'))
 
-    $mangaNameInput = Read-Host $script:Text.MangaPrompt
-    if ([string]::IsNullOrWhiteSpace($mangaNameInput)) {
-        throw $script:Text.MangaNameEmpty
+    if ($mode -ne '3') {
+        $mangaNameInput = Read-Host $script:Text.MangaPrompt
+        if ([string]::IsNullOrWhiteSpace($mangaNameInput)) {
+            throw $script:Text.MangaNameEmpty
+        }
+        $mangaName = ConvertTo-SafeFileName $mangaNameInput
     }
-    $mangaName = ConvertTo-SafeFileName $mangaNameInput
 
     Write-Host ''
     Write-Host $script:Text.Scanning -ForegroundColor Cyan
@@ -409,6 +470,17 @@ try {
     Write-Host ($script:Text.FoundChapters -f $chapters.Count) -ForegroundColor Green
     Write-Host ($script:Text.FoundPages -f $totalPages) -ForegroundColor Green
 
+    if ($mode -ne '1') {
+        $volumeGroups = Show-VolumePlan -Chapters $chapters -ListChapters:($mode -eq '3')
+        if ($mode -eq '3') {
+            Write-Host $script:Text.VolumePreviewDone -ForegroundColor Green
+            Write-Host ''
+            Write-Host $script:Text.ClosePrompt
+            [void](Read-Host)
+            exit 0
+        }
+    }
+
     $outputFolder = Join-Path $root $ExportFolderName
     New-Item -ItemType Directory -Path $outputFolder -Force | Out-Null
 
@@ -418,24 +490,6 @@ try {
         $jobs.Add([pscustomobject]@{ Chapters = $chapters; OutputPath = $outputPath; Label = $mangaName })
     }
     else {
-        $volumeGroups = @{}
-        foreach ($chapter in $chapters) {
-            $volume = 1
-            if ($null -ne $chapter.Volume) { $volume = [int]$chapter.Volume }
-            if (-not $volumeGroups.ContainsKey($volume)) {
-                $volumeGroups[$volume] = New-Object System.Collections.Generic.List[object]
-            }
-            $volumeGroups[$volume].Add($chapter)
-        }
-
-        $chaptersWithoutVolume = @($chapters | Where-Object { $null -eq $_.Volume }).Count
-        if ($chaptersWithoutVolume -gt 0) {
-            Write-Host ($script:Text.VolumeWarning -f $chaptersWithoutVolume) -ForegroundColor Yellow
-        }
-        if (@($chapters | Where-Object { $null -ne $_.Volume }).Count -eq 0) {
-            Write-Host $script:Text.NoVolumeLabels -ForegroundColor Yellow
-        }
-
         foreach ($volume in @($volumeGroups.Keys | Sort-Object { [int]$_ })) {
             $fileName = "{0}-tom-{1}.cbz" -f $mangaName, $volume
             $outputPath = Get-UniqueOutputPath -Folder $outputFolder -FileName $fileName
