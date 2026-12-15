@@ -24,8 +24,15 @@ $script:Text = if ($script:IsRussian) {
         MergeChoice = 'Собрать всё в один CBZ'
         SplitChoice = 'Разделить по томам (по обозначениям в именах архивов/папок)'
         PreviewChoice = 'Проверить распределение по томам без экспорта'
-        ModePrompt = 'Ваш выбор [1/2/3]'
-        ModeInvalid = 'Введите 1, 2 или 3.'
+        ReviewChoice = 'Проверить и вручную изменить тома перед экспортом'
+        ReviewRow = '  [{0}] {1} — {2}'
+        ReviewUnassigned = 'том не определён'
+        ReviewPrompt = 'Введите номер главы и том через пробел (пример: 3 2), Enter — экспорт, Q — отмена'
+        ReviewInvalid = 'Укажите номер главы из списка и целый номер тома больше нуля.'
+        ReviewBlocked = 'Осталось глав без тома: {0}. Назначьте им том или введите Q.'
+        ReviewCancelled = 'Экспорт отменён. Файлы не записаны.'
+        ModePrompt = 'Ваш выбор [1/2/3/4]'
+        ModeInvalid = 'Введите 1, 2, 3 или 4.'
         MangaPrompt = 'Название манги'
         MangaNameEmpty = 'Название манги не может быть пустым.'
         Scanning = 'Ищу главы и архивы...'
@@ -36,7 +43,7 @@ $script:Text = if ($script:IsRussian) {
         VolumeMissing = 'Нет номера тома: {0}'
         VolumeConflict = 'Противоречивые номера томов ({0}): {1}'
         VolumeInvalid = 'Недопустимый номер тома ({0}): {1}'
-        VolumeUnresolved = 'Не удалось однозначно определить том для {0} глав. Уточните имена архивов или папок либо выберите режим 1. Файлы не записаны.'
+        VolumeUnresolved = 'Не удалось однозначно определить том для {0} глав. Назначьте тома в режиме 4 или выберите режим 1. Файлы не записаны.'
         VolumePreviewDone = 'Распределение проверено. Файлы не записаны.'
         VolumeLabel = 'Том {0}'
         ResultSaved = 'Результат будет сохранён в: {0}'
@@ -62,8 +69,15 @@ $script:Text = if ($script:IsRussian) {
         MergeChoice = 'Merge everything into one CBZ'
         SplitChoice = 'Split into volumes (using labels in archive/folder names)'
         PreviewChoice = 'Preview volume assignments without exporting'
-        ModePrompt = 'Choose [1/2/3]'
-        ModeInvalid = 'Enter 1, 2 or 3.'
+        ReviewChoice = 'Review and manually change volume assignments before export'
+        ReviewRow = '  [{0}] {1} — {2}'
+        ReviewUnassigned = 'unassigned'
+        ReviewPrompt = 'Enter chapter and volume numbers separated by a space (e.g. 3 2), Enter to export, or Q to cancel'
+        ReviewInvalid = 'Enter a chapter number from the list and a positive whole volume number.'
+        ReviewBlocked = '{0} chapter(s) still need a volume. Assign them or enter Q.'
+        ReviewCancelled = 'Export cancelled. No files were written.'
+        ModePrompt = 'Choose [1/2/3/4]'
+        ModeInvalid = 'Enter 1, 2, 3 or 4.'
         MangaPrompt = 'Manga title'
         MangaNameEmpty = 'Manga title cannot be empty.'
         Scanning = 'Scanning for chapters and archives...'
@@ -74,7 +88,7 @@ $script:Text = if ($script:IsRussian) {
         VolumeMissing = 'Missing volume number: {0}'
         VolumeConflict = 'Conflicting volume numbers ({0}): {1}'
         VolumeInvalid = 'Invalid volume number ({0}): {1}'
-        VolumeUnresolved = 'Could not assign {0} chapter(s) unambiguously. Correct the archive or folder names, or use mode 1. No files were written.'
+        VolumeUnresolved = 'Could not assign {0} chapter(s) unambiguously. Assign volumes in mode 4 or use mode 1. No files were written.'
         VolumePreviewDone = 'Volume assignments checked. No files were written.'
         VolumeLabel = 'Volume {0}'
         ResultSaved = 'Output will be saved to: {0}'
@@ -148,7 +162,7 @@ function Resolve-ChapterVolume {
 }
 
 function Show-VolumePlan {
-    param([object[]]$Chapters, [switch]$ListChapters)
+    param([object[]]$Chapters, [switch]$ListChapters, [switch]$AllowUnresolved)
 
     $groups = @{}
     $unresolved = 0
@@ -182,8 +196,46 @@ function Show-VolumePlan {
             foreach ($chapter in $groups[$number]) { Write-Host ('  ' + $chapter.RelativeName) }
         }
     }
-    if ($unresolved -gt 0) { throw ($script:Text.VolumeUnresolved -f $unresolved) }
+    if ($unresolved -gt 0 -and -not $AllowUnresolved) { throw ($script:Text.VolumeUnresolved -f $unresolved) }
     return $groups
+}
+
+function Write-NumberedChapter {
+    param([int]$Index, [object]$Chapter)
+
+    $assignment = if ($null -eq $Chapter.Volume) { $script:Text.ReviewUnassigned }
+                  else { $script:Text.VolumeLabel -f $Chapter.Volume }
+    Write-Host ($script:Text.ReviewRow -f $Index, $Chapter.RelativeName, $assignment)
+}
+
+function Edit-VolumePlan {
+    param([object[]]$Chapters)
+
+    while ($true) {
+        $command = Read-Host $script:Text.ReviewPrompt
+        if ($null -eq $command -or $command.Trim() -eq 'q') { return $false }
+        if ([string]::IsNullOrWhiteSpace($command)) {
+            $remaining = @($Chapters | Where-Object { $null -eq $_.Volume }).Count
+            if ($remaining -eq 0) { return $true }
+            Write-Host ($script:Text.ReviewBlocked -f $remaining) -ForegroundColor Yellow
+            continue
+        }
+
+        $parts = $command.Trim() -split '\s+'
+        $index = 0
+        $volume = 0
+        if ($parts.Count -ne 2 -or $parts[0] -notmatch '^[0-9]+$' -or
+            $parts[1] -notmatch '^[0-9]+$' -or
+            -not [int]::TryParse($parts[0], [ref]$index) -or
+            -not [int]::TryParse($parts[1], [ref]$volume) -or
+            $index -lt 1 -or $index -gt $Chapters.Count -or $volume -lt 1) {
+            Write-Host $script:Text.ReviewInvalid -ForegroundColor Yellow
+            continue
+        }
+
+        $Chapters[$index - 1].Volume = $volume
+        Write-NumberedChapter -Index $index -Chapter $Chapters[$index - 1]
+    }
 }
 
 function ConvertTo-SafeFileName {
@@ -444,13 +496,14 @@ try {
     Write-Host ("  1 - {0}" -f $script:Text.MergeChoice)
     Write-Host ("  2 - {0}" -f $script:Text.SplitChoice)
     Write-Host ("  3 - {0}" -f $script:Text.PreviewChoice)
+    Write-Host ("  4 - {0}" -f $script:Text.ReviewChoice)
 
     do {
         $mode = Read-Host $script:Text.ModePrompt
-        if ($mode -notin @('1', '2', '3')) { Write-Host $script:Text.ModeInvalid -ForegroundColor Yellow }
-    } while ($mode -notin @('1', '2', '3'))
+        if ($mode -notin @('1', '2', '3', '4')) { Write-Host $script:Text.ModeInvalid -ForegroundColor Yellow }
+    } while ($mode -notin @('1', '2', '3', '4'))
 
-    if ($mode -ne '3') {
+    if ($mode -in @('1', '2')) {
         $mangaNameInput = Read-Host $script:Text.MangaPrompt
         if ([string]::IsNullOrWhiteSpace($mangaNameInput)) {
             throw $script:Text.MangaNameEmpty
@@ -470,6 +523,23 @@ try {
     Write-Host ($script:Text.FoundChapters -f $chapters.Count) -ForegroundColor Green
     Write-Host ($script:Text.FoundPages -f $totalPages) -ForegroundColor Green
 
+    if ($mode -in @('2', '4')) {
+        for ($i = 0; $i -lt $chapters.Count; $i++) {
+            Write-NumberedChapter -Index ($i + 1) -Chapter $chapters[$i]
+        }
+    }
+    if ($mode -eq '4') {
+        $null = Show-VolumePlan -Chapters $chapters -AllowUnresolved
+        if (-not (Edit-VolumePlan -Chapters $chapters)) {
+            Write-Host $script:Text.ReviewCancelled -ForegroundColor Yellow
+            exit 0
+        }
+        $mangaNameInput = Read-Host $script:Text.MangaPrompt
+        if ([string]::IsNullOrWhiteSpace($mangaNameInput)) {
+            throw $script:Text.MangaNameEmpty
+        }
+        $mangaName = ConvertTo-SafeFileName $mangaNameInput
+    }
     if ($mode -ne '1') {
         $volumeGroups = Show-VolumePlan -Chapters $chapters -ListChapters:($mode -eq '3')
         if ($mode -eq '3') {

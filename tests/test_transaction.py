@@ -60,9 +60,9 @@ def expect_album(path, payload):
         assert [archive.read(name) for name in expected] == payload
         assert archive.testzip() is None
 
-def run(root, test_copy, mode):
+def run(root, test_copy, mode, commands=None):
     env = dict(os.environ, MANGA_TEST_ROOT=str(root), TERM='dumb', NO_COLOR='1')
-    result = subprocess.run([pwsh, '-NoProfile', '-File', test_copy], input='3\n\n' if mode == 3 else f'{mode}\nManga\n\n',
+    result = subprocess.run([pwsh, '-NoProfile', '-File', test_copy], input=(commands if commands is not None else ('3\n\n' if mode == 3 else f'{mode}\nManga\n\n')),
                             capture_output=True, encoding='utf-8', errors='replace', timeout=30, env=env)
     return result.returncode, result.stdout + result.stderr
 
@@ -193,3 +193,33 @@ with tempfile.TemporaryDirectory() as temp:
     code, output = run(corrupt, candidate, 3)
     assert code == 1 and 'Vol. 1 corrupt.cbz' in output and not (corrupt / 'CBZ_Export').exists(), output
     print('PASS: unreadable archive is reported without writing an export')
+
+    reviewed = tmp / 'reviewed'
+    reviewed.mkdir()
+    inputs = {}
+    for name, page in zip(('Chapter 1 Vol. 1.cbz', 'Chapter 2.cbz', 'Chapter 3 Vol. 2 Vol. 3.cbz'), pages):
+        path = reviewed / name
+        with zipfile.ZipFile(path, 'w') as archive:
+            archive.writestr('1.png', page)
+        inputs[path] = path.read_bytes()
+    code, output = run(reviewed, candidate, 4, '4\n\n1 0\n4 2\n1 2147483648\nq\n')
+    assert code == 0 and not (reviewed / 'CBZ_Export').exists(), output
+    assert '[1]' in output and '[2]' in output and '[3]' in output, output
+    assert any(msg in output for msg in ('still need a volume', 'Осталось глав без тома')), output
+    assert any(msg in output for msg in ('positive whole volume number', 'номер тома больше нуля')), output
+    code, output = run(reviewed, candidate, 4, '4\n1 4\n2 4\n3 5\n\nManga\n\n')
+    assert code == 0, output
+    directory = reviewed / 'CBZ_Export'
+    assert names(directory) == {'Manga-tom-4.cbz', 'Manga-tom-5.cbz'}, output
+    expect_album(directory / 'Manga-tom-4.cbz', pages[:2])
+    expect_album(directory / 'Manga-tom-5.cbz', pages[2:])
+    assert all(path.read_bytes() == data for path, data in inputs.items())
+    print('PASS: manual review rejects invalid input, cancels cleanly, overrides and resolves assignments without changing sources')
+
+    confirmed = tmp / 'confirmed'
+    fixture(confirmed)
+    code, output = run(confirmed, candidate, 4, '4\n\nManga\n\n')
+    assert code == 0, output
+    expect_album(confirmed / 'CBZ_Export' / 'Manga-tom-1_2.cbz', pages[:2])
+    expect_album(confirmed / 'CBZ_Export' / 'Manga-tom-2.cbz', pages[2:])
+    print('PASS: clean automatic plan can be confirmed without edits')
